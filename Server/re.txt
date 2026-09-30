@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+qdrant-client
+neo4j
+FlagEmbedding
+pydantic-settings
+openai
+python-dotenv

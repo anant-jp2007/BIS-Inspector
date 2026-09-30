@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+
+# Secrets
+.env
+.env.*
+
+# Large source/data documents
+*.pdf
+*.json
+*.zip
+*.md
+
+# Qdrant / vector database runtime data
+qdrant_storage/
+qdrant_data/
+storage/
+*.mmap
+*.dat
+*.mappings
+*.versions
+
+# Memgraph runtime/database data
+memgraph_data/
+memgraph/

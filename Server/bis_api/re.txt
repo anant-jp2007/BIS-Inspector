@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic-settings
+qdrant-client
+neo4j
+python-multipart
+httpx
+sentence-transformers
+fastembed
