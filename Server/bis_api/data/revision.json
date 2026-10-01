@@ -1,0 +1,16 @@
+{
+  "_demo": true,
+  "_note": "DEMO revision/amendment dataset for the prototype. Edition history is also derived automatically from the catalogue.",
+  "standards": [
+    {"is_number": "IS 1199:1959", "status": "Superseded", "superseded_by": "IS 1199 (Part 1 to 7):2018",
+     "history": [{"edition": "IS 1199:1959", "note": "Methods of sampling and analysis of concrete"},
+                 {"edition": "IS 1199 (Parts 1-7):2018", "note": "Split into seven parts"}]},
+    {"is_number": "IS 8112:2013", "status": "Superseded", "superseded_by": "IS 269:2015",
+     "history": [{"edition": "IS 8112:2013", "note": "43 grade OPC"}, {"edition": "IS 269:2015", "note": "OPC grades merged into one standard"}]},
+    {"is_number": "IS 12269:2013", "status": "Superseded", "superseded_by": "IS 269:2015"},
+    {"is_number": "IS 456:2000", "status": "Current",
+     "amendments": [{"no": 1, "date": "2001-06"}, {"no": 2, "date": "2002-09"}, {"no": 3, "date": "2005-08"}, {"no": 4, "date": "2013-05"}, {"no": 5, "date": "2019-05"}]},
+    {"is_number": "IS 269:2015", "status": "Current", "amendments": [{"no": 1, "date": "2016-03"}, {"no": 2, "date": "2018-12"}]},
+    {"is_number": "IS 18082:2022", "status": "Current", "amendments": []}
+  ]
+}

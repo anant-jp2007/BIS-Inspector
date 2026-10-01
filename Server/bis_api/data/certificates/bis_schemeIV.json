@@ -1,0 +1,76 @@
+{
+  "products": [
+    {
+      "sl_no": 1,
+      "product": "Stampings/laminations/cores of transformers (with or without winding)",
+      "specification": "Made from BIS standard marked Grain Oriented Electrical Steel Sheet and Strip conforming to IS 3024:2015 or Cold rolled non-oriented electrical steel sheet and strip conforming to IS 648:2006 or Magnetic materials specification for individual material Fe based amorphous strip delivered in the semi-processed state conforming to IS 16585:2016",
+      "referenced_standards": [
+        { "is_number": "IS 3024:2015",  "description": "Grain Oriented Electrical Steel Sheet and Strip" },
+        { "is_number": "IS 648:2006",   "description": "Cold rolled non-oriented electrical steel sheet and strip" },
+        { "is_number": "IS 16585:2016", "description": "Magnetic materials specification for individual material Fe based amorphous strip delivered in the semi-processed state" }
+      ],
+      "orders": [
+        {
+          "name": "Steel and Steel Products (Quality Control) Order, 2020",
+          "notification": "S.O. 1673(E)",
+          "date": "27-05-2020"
+        },
+        {
+          "name": "Extension Order",
+          "notification": null,
+          "date": null
+        },
+        {
+          "name": "Extension Order",
+          "notification": null,
+          "date": null
+        },
+        {
+          "name": "Order on extension in the date of enforcement of Quality Control Order on Stamping Laminations Cores of Transformers",
+          "notification": null,
+          "date": null
+        },
+        {
+          "name": "Extension Order",
+          "notification": null,
+          "date": null
+        }
+      ]
+    },
+    {
+      "sl_no": 2,
+      "product": "Requirement of Retro-Reflective Devices for Bicycles",
+      "specification": "Clause 4.2.2 of IS 10613: 2023",
+      "referenced_standards": [
+        { "is_number": "IS 10613:2023", "description": "Clause 4.2.2" }
+      ],
+      "orders": [
+        {
+          "name": "Bicycles- Retro Reflective Devices (Quality Control) Order, 2020",
+          "notification": "S.O. 2290(E)",
+          "date": "07/07/2020"
+        },
+        {
+          "name": "Bicycles- Retro Reflective Devices (Quality Control) Order, 2021",
+          "notification": "S.O. 2028(E)",
+          "date": "25.05.2021"
+        },
+        {
+          "name": "Bicycles- Retro Reflective Devices (Quality Control) Amendment Order, 2021",
+          "notification": "S.O. 5400(E)",
+          "date": "24/12/2021"
+        },
+        {
+          "name": "Bicycles- Retro-Reflective Devices (Quality Control) Order, 2023",
+          "notification": "S.O. 882(E)",
+          "date": "23 February 2023"
+        },
+        {
+          "name": "Corrigendum for Bicycles Retro-Reflective Devices (Quality Control) Amendment Order, 2023",
+          "notification": "S.O. 1441(E)",
+          "date": "27 March 2023"
+        }
+      ]
+    }
+  ]
+}

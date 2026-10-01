@@ -45,3 +45,6 @@ bis_api/uploaded_tenders/
 bis_api/generated_tenders/
 _snapshots/
 *.log
+
+# keep the template env (blank keys) so a clone knows which variables to set
+!bis_api/.env.example

@@ -1,0 +1,29 @@
+{
+  "topic": "Indian Standards on Hallmarking",
+  "standards": [
+    {
+      "is_number": "IS 1417: 2016",
+      "title": "Gold and Gold Alloys, Jewellery/Artefacts - Fineness and Marking - Specification"
+    },
+    {
+      "is_number": "IS 2112: 2014",
+      "title": "Silver and Silver Alloys, Jewellery/Artefacts - Fineness and Marking - Specification"
+    },
+    {
+      "is_number": "IS 15820: 2009",
+      "title": "General Requirements for establishment and operation of Assaying and Hallmarking centres"
+    },
+    {
+      "is_number": "IS 1418: 2009",
+      "title": "Determination of gold in gold bullion, gold alloys and gold jewellery/artefacts - cupellation (Fire Assay) Method"
+    },
+    {
+      "is_number": "IS 2113: 2014",
+      "title": "Assaying Silver in Silver and Silver Alloys - Methods"
+    },
+    {
+      "is_number": "IS 17278: 2019",
+      "title": "Refined Gold and Silver Bars for Good Delivery — Specification"
+    }
+  ]
+}

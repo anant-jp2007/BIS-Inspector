@@ -27,3 +27,19 @@ storage/
 # Memgraph runtime/database data
 memgraph_data/
 memgraph/
+
+# --- Re-include files needed to run the project after cloning ---
+!Server/bis_web/package.json
+!Server/bis_web/package-lock.json
+!Server/bis_web/tsconfig.json
+!Server/bis_web/README.md
+!Server/bis_api/data/compliance.json
+!Server/bis_api/data/revision.json
+!Server/bis_api/data/certificates/*.json
+!Server/bis_api/.env.example
+!Server/HOW_TO_START.md
+!Server/DATABASE_SETUP.md
+
+# --- Scraper debug dumps (written by scrapers, never read by the app) ---
+bis_scraper/debug/
+bis_scraper/debug_stage2/
