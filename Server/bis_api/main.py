@@ -1,6 +1,6 @@
 """BIS Inspector API (BIS standards intelligence for procurement).
 
-Single-file FastAPI service: hybrid RAG over Qdrant, BIS catalogue graph in Memgraph,
+FastAPI service: hybrid RAG over Qdrant, BIS catalogue graph in Memgraph,
 users/chats/tenders/activity in MongoDB, tender LaTeX -> PDF.
 """
 import asyncio
@@ -22,7 +22,6 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from neo4j import GraphDatabase
-from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -35,10 +34,72 @@ from qdrant_client.models import (
     SparseVector,
 )
 
-try:
-    import pymupdf
-except ImportError:
-    import fitz as pymupdf
+if __package__:
+    from .domain.standards import (
+        IS_REGEX,
+        IS_REGEX_STRICT,
+        STANDARD_TYPE_LABELS,
+        _base_is,
+        _compact_is,
+        _year_of,
+        classify_standard,
+        normalize_is,
+    )
+    from .llm.prompts import (
+        RECO_PROMPT,
+        SYSTEM_CHAT,
+        TENDER_ANALYZE_PROMPT,
+        TENDER_GENERATE_PROMPT,
+        TRANSLATE_PROMPT,
+    )
+    from .llm.providers import _chat_endpoint, _detect_provider
+    from .retrieval.filters import _qdrant_filter
+    from .schemas.requests import (
+        BasketReq,
+        ChatReq,
+        DraftReq,
+        LoginReq,
+        RecommendReq,
+        SearchReq,
+        SignupReq,
+        TenderGenerateReq,
+    )
+    from .tenders.coverage import COVERAGE_ROWS, _VAGUE, _tender_clause
+    from .tenders.extraction import _flatten, extract_mentioned_is, extract_pdf_text
+    from .tenders.rendering import _fallback_tender, _render_latex
+else:
+    from domain.standards import (
+        IS_REGEX,
+        IS_REGEX_STRICT,
+        STANDARD_TYPE_LABELS,
+        _base_is,
+        _compact_is,
+        _year_of,
+        classify_standard,
+        normalize_is,
+    )
+    from llm.prompts import (
+        RECO_PROMPT,
+        SYSTEM_CHAT,
+        TENDER_ANALYZE_PROMPT,
+        TENDER_GENERATE_PROMPT,
+        TRANSLATE_PROMPT,
+    )
+    from llm.providers import _chat_endpoint, _detect_provider
+    from retrieval.filters import _qdrant_filter
+    from schemas.requests import (
+        BasketReq,
+        ChatReq,
+        DraftReq,
+        LoginReq,
+        RecommendReq,
+        SearchReq,
+        SignupReq,
+        TenderGenerateReq,
+    )
+    from tenders.coverage import COVERAGE_ROWS, _VAGUE, _tender_clause
+    from tenders.extraction import _flatten, extract_mentioned_is, extract_pdf_text
+    from tenders.rendering import _fallback_tender, _render_latex
 
 try:
     import bcrypt
@@ -174,167 +235,8 @@ async def unhandled_exception_handler(request, exc):
 
 
 # -----------------------------------------------------------------------------
-# Models
-# -----------------------------------------------------------------------------
-class SearchReq(BaseModel):
-    query: str
-    dept: Optional[str] = None
-    kind: Optional[str] = None
-    standard_id: Optional[str] = None
-    limit: int = Field(default=10, ge=1, le=50)
-
-
-class RecommendReq(BaseModel):
-    description: str
-    language: str = "en"
-    top_k: int = Field(default=6, ge=1, le=12)
-
-
-class ChatMessage(BaseModel):
-    role: str
-    content: str
-
-
-class ChatReq(BaseModel):
-    messages: list[ChatMessage]
-    selected_standards: list[str] = Field(default_factory=list)
-    language: str = "auto"  # "auto" answers in the language of the question
-    session_id: Optional[str] = None
-
-
-class TenderGenerateReq(BaseModel):
-    title: str = "Technical Tender Specification"
-    organization: str = "Procurement Department"
-    buyer: str = ""
-    reference_no: str = ""
-    quantity: str = ""
-    delivery_location: str = ""
-    delivery_period: str = ""
-    requirements: str = ""
-    testing: str = ""
-    certification: str = ""
-    inspection: str = ""
-    warranty: str = ""
-    selected_standards: list[str] = Field(default_factory=list)
-    language: str = "en"
-    template: str = "government"
-    draft_id: Optional[str] = None
-
-
-class SignupReq(BaseModel):
-    name: str
-    email: str
-    password: str = Field(min_length=6)
-    organization: str = ""
-
-
-class LoginReq(BaseModel):
-    email: str
-    password: str
-
-
-class BasketReq(BaseModel):
-    items: list[dict] = Field(default_factory=list)
-
-
-class DraftReq(BaseModel):
-    data: dict = Field(default_factory=dict)
-    title: str = ""
-
-
-# -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
-
-
-# --- IS number handling (single canonical form used everywhere) --------------
-# Canonical form: "IS 1356 (Part 1):1972", "IS 10322 (Part 5/Sec 3):2012", "IS/ISO 9001:2015"
-_IS_BODY = (
-    r"\s*[/\-]?\s*(?:(?i:ISO|IEC)\s*[/\-]?\s*)?\d{2,6}"
-    r"(?:\s*[\(\[]?\s*(?i:PART|PT)[\s_.\-]*\d+[A-Za-z]?"
-    r"(?:\s*[/,]?\s*(?i:SEC(?:TION)?)[\s_.\-]*\d+)?\s*[\)\]]?)?"
-    r"(?:\s*[:_]\s*\d{4})?"
-)
-IS_REGEX = re.compile(r"\b(?i:IS)" + _IS_BODY)          # lenient: user queries
-IS_REGEX_STRICT = re.compile(r"\bIS" + _IS_BODY)         # strict: tender PDFs ("is 100 mm" is not a standard)
-
-_IS_PARSE = re.compile(
-    r"^IS\s*[/\-]?\s*(?:(?P<pre>ISO|IEC)\s*[/\-]?\s*)?(?P<num>\d{1,6})"
-    r"(?:\s*[\(\[]?\s*(?:PART|PT)[\s.\-]*(?P<part>\d+[A-Z]?)"
-    r"(?:\s*[/,]?\s*(?:SEC(?:TION)?)[\s.\-]*(?P<sec>\d+))?\s*[\)\]]?)?"
-    r"(?:\s*[:\s]\s*(?P<year>\d{4}))?$",
-    re.IGNORECASE,
-)
-
-
-def normalize_is(value: str) -> str:
-    """Normalize any IS spelling to the canonical form.
-
-    'IS 1356 (Part_1):1972', 'IS1356(PART1):1972', 'is 1356 (part 1) : 1972'
-    all become 'IS 1356 (Part 1):1972'.
-    """
-    s = str(value or "").replace(" ", " ").replace("_", " ")
-    s = re.sub(r"\s+", " ", s).strip()
-    m = _IS_PARSE.match(s)
-    if not m:
-        s = re.sub(r"\s*:\s*", ":", s)
-        return re.sub(r"^is\b\s*", "IS ", s, flags=re.I)
-    out = (f"IS/{m['pre'].upper()} " if m["pre"] else "IS ") + m["num"]
-    if m["part"]:
-        out += f" (Part {m['part'].upper()}" + (f"/Sec {m['sec']}" if m["sec"] else "") + ")"
-    if m["year"]:
-        out += f":{m['year']}"
-    return out
-
-
-def _compact_is(value: str) -> str:
-    s = normalize_is(value).upper().replace("SECTION", "SEC")
-    return re.sub(r"[^A-Z0-9]", "", s)
-
-
-def _base_is(value: str) -> str:
-    """Canonical IS number without the year (edition-independent)."""
-    return re.sub(r":\d{4}$", "", normalize_is(value))
-
-
-def _year_of(value: str) -> Optional[int]:
-    m = re.search(r":\s*(\d{4})\s*$", normalize_is(value))
-    return int(m.group(1)) if m else None
-
-
-# --- Standard type classification (from the title) ---------------------------
-STANDARD_TYPES: list[tuple[str, str, list[str]]] = [
-    ("test_method", "Test method", [
-        r"\bmethods? (?:of|for) (?:\w+ )?(?:test|tests|testing|analysis|measurement|determination|evaluation|assessment)",
-        r"\btest(?:ing)? (?:method|procedure|code)s?\b", r"\bdetermination of\b", r"\btests? (?:for|on|of)\b",
-        r"\bmethods? of (?:sampling and )?test", r"\bmeasurement of\b", r"\bestimation of\b",
-    ]),
-    ("sampling", "Sampling", [r"\bsampling\b", r"\bsamples?\b"]),
-    ("terminology", "Terminology", [r"\bglossary\b", r"\bterminolog", r"\bvocabulary\b", r"\bdefinitions?\b",
-                                     r"\bterms\b", r"\bsymbols\b", r"\bnomenclature\b", r"\bclassification\b"]),
-    ("code_of_practice", "Code of practice", [r"\bcode of (?:\w+ )?practice\b", r"\bguidelines?\b",
-                                               r"\brecommendations? (?:for|on)\b", r"\bguide (?:for|to|on)\b", r"\bhandbook\b"]),
-    ("safety", "Safety", [r"\bsafety\b", r"\bfire\b", r"\bhazard", r"\bprotective\b", r"\bsafe\b", r"\bpersonal protect"]),
-    ("installation", "Installation & maintenance", [r"\binstallation\b", r"\bmaintenance\b", r"\berection\b",
-                                                     r"\blaying\b", r"\bcommissioning\b", r"\binspection\b"]),
-    ("design", "Design", [r"\bdesign\b", r"\bcriteria for\b", r"\bloads? for\b", r"\bstructural use\b"]),
-    ("specification", "Product specification", [r"\bspecification\b", r"\brequirements?\b"]),
-]
-STANDARD_TYPE_LABELS = {k: label for k, label, _ in STANDARD_TYPES} | {"general": "General"}
-_STANDARD_TYPE_RX = [(k, [re.compile(p, re.I) for p in pats]) for k, _, pats in STANDARD_TYPES]
-
-
-def classify_standard(title: str) -> dict:
-    """Tag a standard by what kind of document it is, based on its title.
-
-    'Methods of test for ...' -> test_method, '... method of sampling' -> sampling, etc.
-    Returns the primary type plus every tag that matched.
-    """
-    t = (title or "").strip()
-    tags = [key for key, rxs in _STANDARD_TYPE_RX if any(rx.search(t) for rx in rxs)]
-    # A plain product standard ("Haridra (Curcuma longa)") is a specification.
-    primary = tags[0] if tags else ("specification" if t else "general")
-    return {"type": primary, "type_label": STANDARD_TYPE_LABELS[primary], "tags": tags or [primary]}
 
 
 # --- Catalogue cache (Memgraph Standard nodes) ---------------------------------
@@ -854,17 +756,6 @@ def _enrich_candidates(items: list[dict]) -> list[dict]:
     return out
 
 
-def _qdrant_filter(standard_id: Optional[str] = None, dept: Optional[str] = None, kind: Optional[str] = None) -> Optional[Filter]:
-    must = []
-    if standard_id:
-        must.append(FieldCondition(key="standard_id", match=MatchValue(value=standard_id)))
-    if dept:
-        must.append(FieldCondition(key="dept", match=MatchValue(value=dept)))
-    if kind:
-        must.append(FieldCondition(key="kind", match=MatchValue(value=kind)))
-    return Filter(must=must) if must else None
-
-
 def _hybrid_search(text: str, limit: int, standard_id: Optional[str] = None, dept: Optional[str] = None, kind: Optional[str] = None):
     dq = dense_model().encode(text, normalize_embeddings=True).tolist()
     sq = list(sparse_model().embed([text]))[0]
@@ -1025,105 +916,8 @@ def _normalize_email(email: str) -> str:
 
 
 # -----------------------------------------------------------------------------
-# Prompts
+# Language model requests
 # -----------------------------------------------------------------------------
-SYSTEM_CHAT = """You are the BIS Procurement Assistant for Indian public procurement officers.
-Ground every statement in the supplied BIS catalogue facts and retrieved standard excerpts.
-
-Rules:
-- Never invent an IS number, clause, test value, certification requirement or revision.
-- When you use an excerpt, cite it inline like (IS 18082:2022, cl. 4.2, p. 3).
-- A standard marked CATALOGUE ONLY is known by number and title, but its full text is not indexed yet:
-  say "the detailed indexed document is not available yet" and do not describe its clauses.
-- If evidence is insufficient, say clearly what needs verification.
-- Format with GitHub Markdown: short paragraphs, bullet lists, and a table when comparing standards.
-  Never use HTML tags (no <br>); keep each table cell to one short line.
-- Be concise (under about 250 words) unless the user asks for detail.
-- The recommended standards are shown to the user as selectable cards, so refer to them by IS number
-  rather than repeating every detail.
-- Write the entire answer in {language}. Keep IS numbers and units in Latin script.
-"""
-
-RECO_PROMPT = """You rank candidate Indian Standards for a procurement requirement.
-Use ONLY the supplied candidates; never invent an IS number.
-Select every candidate that is genuinely useful for this procurement: the product specification first,
-then its test methods, sampling, terminology, code of practice / installation and safety standards when they apply.
-Leave out candidates that are unrelated to the requirement, even if they appear in the list.
-Write each "reason" in {language}: one or two specific sentences on why it applies.
-"matches" lists 2-4 very short labels (2-4 words each, in {language}) naming what matches,
-e.g. "Product scope", "Intended application", "Test requirements", "Sampling procedure", "Material grade".
-Return JSON only:
-{{"recommendations":[{{"is_number":"<exact id from candidates>","confidence":0.0,"reason":"...","matches":["..."],"matched_section":"..."}}]}}
-If nothing is suitable, return {{"recommendations":[]}}.
-"""
-
-TENDER_GENERATE_PROMPT = """You are drafting the technical specification section of an Indian government tender.
-Use only the supplied procurement inputs and the evidence excerpts from Indian Standards.
-Do not invent standards, test values, or legal mandates. Where an input is missing, write
-'To be specified by the procuring authority'. Reference IS numbers exactly as supplied.
-Use plain formal English. Within a body, use short paragraphs; lines starting with "- " become bullets.
-
-Return JSON only with this schema:
-{{
-  "summary":"two-sentence procurement summary",
-  "sections":[
-    {{"heading":"Scope of Supply","body":"..."}},
-    {{"heading":"Technical Requirements","body":"..."}},
-    {{"heading":"Applicable Indian Standards","body":"..."}},
-    {{"heading":"Testing Requirements","body":"..."}},
-    {{"heading":"Inspection","body":"..."}},
-    {{"heading":"Certification and Compliance","body":"..."}},
-    {{"heading":"Marking, Packing and Documentation","body":"..."}},
-    {{"heading":"Delivery and Installation","body":"..."}},
-    {{"heading":"Acceptance Criteria","body":"..."}},
-    {{"heading":"Warranty","body":"..."}}
-  ]
-}}
-"""
-
-TENDER_ANALYZE_PROMPT = """You are reviewing a procurement tender document for technical completeness.
-Do not invent facts; quote or paraphrase the tender. Return JSON only:
-{{"product":"what is being procured, in a few words",
-  "requirements":["up to 12 key technical requirements stated in the tender"],
-  "ambiguities":[{{"clause":"short quote or clause reference","issue":"why it is ambiguous or unenforceable","suggestion":"how to make it specific"}}],
-  "incomplete":[{{"area":"e.g. testing, sampling, acceptance criteria, warranty, certification, quantity, delivery","issue":"what is missing"}}]
-}}
-Give at most 8 ambiguities and 8 incomplete items.
-"""
-
-TRANSLATE_PROMPT = """Translate the user's procurement query into concise English search keywords and a short English sentence.
-Keep IS numbers unchanged. Return only the English text, nothing else."""
-
-
-def _clean_llm_base_url(url: str) -> str:
-    """Strip any endpoint suffix so '/chat/completions' is appended exactly once."""
-    url = (url or "").strip().rstrip("/")
-    suffixes = ("/chat/completions", "/completions", "/responses")
-    changed = True
-    while changed:
-        changed = False
-        for suffix in suffixes:
-            if url.lower().endswith(suffix):
-                url = url[: -len(suffix)].rstrip("/")
-                changed = True
-    return url
-
-
-def _chat_endpoint(base_url: str) -> str:
-    return _clean_llm_base_url(base_url) + "/chat/completions"
-
-
-def _detect_provider(key: str, base: str = "") -> tuple[str, str]:
-    k, b = (key or "").strip(), (base or "").lower()
-    if k.startswith("gsk_") or "groq.com" in b:
-        return "groq", "https://api.groq.com/openai/v1"
-    if k.startswith("xai-") or "api.x.ai" in b:
-        return "xai", "https://api.x.ai/v1"
-    if k.startswith("sk-or-") or "openrouter.ai" in b:
-        return "openrouter", "https://openrouter.ai/api/v1"
-    return "openai-compatible", _clean_llm_base_url(base) or "https://api.openai.com/v1"
-
-
 def _llm_candidates() -> list[tuple[str, str, str, str]]:
     """(provider, key, base_url, model) in preference order, deduplicated by key."""
     raw = [
@@ -2292,46 +2086,6 @@ def tenders_list(kind: str = "generated", user: dict = Depends(current_user)):
 # -----------------------------------------------------------------------------
 # Tender analysis
 # -----------------------------------------------------------------------------
-def extract_pdf_text(path: Path):
-    doc = pymupdf.open(path)
-    try:
-        text = "\n".join(page.get_text("text") for page in doc)
-        pages = len(doc)
-    finally:
-        doc.close()
-    return text, pages
-
-
-def extract_mentioned_is(text: str) -> list[dict]:
-    found: dict[str, dict] = {}
-    for match in IS_REGEX_STRICT.finditer(text or ""):
-        raw = match.group(0)
-        norm = normalize_is(raw)
-        if norm not in found:
-            start = max(0, match.start() - 120)
-            context = re.sub(r"\s+", " ", text[start: match.end() + 120]).strip()
-            found[norm] = {"is_number": norm, "raw": raw, "occurrences": 0, "context": context}
-        found[norm]["occurrences"] += 1
-    return sorted(found.values(), key=lambda x: -x["occurrences"])
-
-
-def _flatten(items) -> list:
-    """LLMs sometimes nest lists or return stringified dicts; normalise to a flat list of dicts/strings."""
-    out = []
-    for x in items if isinstance(items, list) else [items]:
-        if isinstance(x, list):
-            out.extend(_flatten(x))
-        elif isinstance(x, str) and x.strip().startswith(("{", "[")):
-            try:
-                import ast
-                out.extend(_flatten(ast.literal_eval(x.strip())))
-            except Exception:
-                out.append(x)
-        elif x:
-            out.append(x)
-    return out
-
-
 def _same_number_variants(is_number: str, limit: int = 6) -> list[str]:
     """Catalogue standards sharing the IS number (other parts/editions), e.g. IS 516:1959 -> IS 516 (Part 1/Sec 1):2021."""
     m = re.match(r"IS(?:/\w+)? (\d+)", normalize_is(is_number))
@@ -2342,29 +2096,6 @@ def _same_number_variants(is_number: str, limit: int = 6) -> list[str]:
     hits = [sid for sid in _load_catalogue()["info"] if rx.match(sid)]
     hits.sort(key=lambda x: -(_year_of(x) or 0))
     return hits[:limit]
-
-
-COVERAGE_ROWS = [
-    # key, requirement label, standard types that satisfy it, tender keywords, evidence query
-    ("spec", "Product specification", {"specification"}, r"conform(?:ing)? to|specification|grade", "requirements"),
-    ("sampling", "Sampling", {"sampling"}, r"sampl", "sampling"),
-    ("testing", "Testing / test methods", {"test_method"}, r"\btest", "methods of test"),
-    ("practice", "Design / code of practice", {"code_of_practice", "design", "installation"}, r"code of practice|design|installation", "code of practice"),
-    ("marking", "Packing & marking", set(), r"pack(?:ing|ed)|marking|label", "packing marking"),
-    ("certification", "Certification (BIS / CRS)", set(), r"BIS (?:licen[cs]e|certif)|ISI mark|certif|CRS|registration", ""),
-    ("inspection", "Inspection & acceptance", set(), r"inspect|acceptance|accept", ""),
-    ("warranty", "Warranty / defect liability", set(), r"warrant|guarantee|defect liability|defects", ""),
-    ("delivery", "Delivery schedule", set(), r"deliver", ""),
-]
-_VAGUE = re.compile(r"as (?:and when )?required|if any|where necessary|reasonable|reputed|good quality|as per (?:the )?engineer|properly|adequate", re.I)
-
-
-def _tender_clause(text: str, pattern: str) -> Optional[str]:
-    """Matching tender sentence; a vague one is preferred so weak wording gets surfaced."""
-    hits = [re.sub(r"\s+", " ", sent).strip()[:220] for sent in re.split(r"(?<=[.;])\s+|\n{2,}", text) if re.search(pattern, sent, re.I)]
-    if not hits:
-        return None
-    return next((h for h in hits if _VAGUE.search(h)), hits[0])
 
 
 def _coverage_matrix(text: str, referenced: list[dict], suggestions: list[dict]) -> list[dict]:
@@ -2569,151 +2300,6 @@ def tender_get(tender_id: str):
 # -----------------------------------------------------------------------------
 # Tender generation + LaTeX + PDF
 # -----------------------------------------------------------------------------
-_LATEX_MAP = {
-    "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
-    "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
-    "°": r"\textdegree{}", "±": r"$\pm$", "×": r"$\times$", "≤": r"$\leq$", "≥": r"$\geq$",
-    "µ": r"$\mu$", "μ": r"$\mu$", "–": "--", "—": "---", "‘": "`", "’": "'", "“": "``", "”": "''",
-    "₹": "Rs.", "•": r"\textbullet{}", "…": "...", " ": " ", "<": r"\textless{}", ">": r"\textgreater{}",
-}
-
-
-def _latex_escape(text: str) -> str:
-    out = []
-    for ch in str(text or ""):
-        if ch in _LATEX_MAP:
-            out.append(_LATEX_MAP[ch])
-        elif ord(ch) < 256:
-            out.append(ch)
-        # characters pdflatex cannot typeset (e.g. Devanagari) are dropped
-    return "".join(out)
-
-
-def _latex_body(body: str) -> str:
-    body = re.sub(r"<br\s*/?>", "\n", str(body or ""), flags=re.I)
-    body = re.sub(r"</?[a-zA-Z][^>]*>", "", body)
-    lines = [x.rstrip() for x in body.replace("\r", "").split("\n")]
-    out, in_list = [], False
-    for line in lines:
-        s = line.strip()
-        bullet = re.match(r"^(?:[-*•]|\d+[.)])\s+(.*)", s)
-        if bullet:
-            if not in_list:
-                out.append(r"\begin{itemize}")
-                in_list = True
-            out.append(r"\item " + _latex_escape(re.sub(r"\*\*(.+?)\*\*", r"\1", bullet.group(1))))
-            continue
-        if in_list:
-            out.append(r"\end{itemize}")
-            in_list = False
-        if s:
-            out.append(_latex_escape(re.sub(r"\*\*(.+?)\*\*", r"\1", s)) + "\n")
-    if in_list:
-        out.append(r"\end{itemize}")
-    return "\n".join(out)
-
-
-def _render_latex(req: TenderGenerateReq, generated: dict, standards: list[dict], tender_id: str) -> str:
-    e = _latex_escape
-    rows = []
-    for i, std in enumerate(standards, 1):
-        rows.append(f"{i} & {e(std.get('is_number'))} & {e(std.get('title') or '—')} & {e(std.get('type_label') or '')} \\\\")
-    std_table = "\n".join(rows) or r"\multicolumn{4}{l}{No standards selected.} \\"
-    meta = [("Organisation", req.organization), ("Buyer / Department", req.buyer), ("Tender reference", req.reference_no or tender_id.upper()),
-            ("Quantity", req.quantity), ("Delivery location", req.delivery_location), ("Delivery period", req.delivery_period),
-            ("Date of issue", datetime.now().strftime("%d %B %Y"))]
-    meta_rows = "\n".join(f"\\textbf{{{e(k)}}} & {e(v)} \\\\" for k, v in meta if v)
-    sections = []
-    for sec in generated.get("sections", []):
-        sections.append(f"\\section{{{e(sec.get('heading', 'Section'))}}}\n{_latex_body(sec.get('body', ''))}")
-    summary = _latex_body(generated.get("summary", ""))
-    return rf"""\documentclass[11pt,a4paper]{{article}}
-\usepackage[T1]{{fontenc}}
-\usepackage{{lmodern}}
-\usepackage{{textcomp}}
-\usepackage[margin=2.2cm]{{geometry}}
-\usepackage{{array}}
-\usepackage{{tabularx}}
-\usepackage{{longtable}}
-\usepackage{{booktabs}}
-\usepackage{{enumitem}}
-\usepackage{{parskip}}
-\usepackage{{titlesec}}
-\usepackage{{hyperref}}
-\hypersetup{{colorlinks=true,linkcolor=black,urlcolor=black,pdftitle={{{e(req.title)}}}}}
-\setlist{{nosep,leftmargin=1.4em}}
-\titleformat{{\section}}{{\large\bfseries}}{{\thesection.}}{{0.6em}}{{}}
-\renewcommand{{\arraystretch}}{{1.25}}
-\begin{{document}}
-
-\begin{{center}}
-{{\large\bfseries {e(req.organization)}}}\\[4pt]
-{{\small Technical Specification for Procurement}}\\[14pt]
-{{\LARGE\bfseries {e(req.title)}}}\\[10pt]
-\end{{center}}
-\noindent\rule{{\textwidth}}{{0.6pt}}
-
-\begin{{tabularx}}{{\textwidth}}{{@{{}}>{{\raggedright\arraybackslash}}p{{4.2cm}}X@{{}}}}
-{meta_rows}
-\end{{tabularx}}
-
-\noindent\rule{{\textwidth}}{{0.4pt}}
-
-{summary}
-
-\section*{{Applicable Indian Standards}}
-The goods shall conform to the latest editions (including amendments) of the following Indian Standards,
-unless otherwise stated.
-
-\begin{{longtable}}{{@{{}}>{{\raggedright\arraybackslash}}p{{0.6cm}}>{{\raggedright\arraybackslash}}p{{4.3cm}}>{{\raggedright\arraybackslash}}p{{7.4cm}}>{{\raggedright\arraybackslash}}p{{2.7cm}}@{{}}}}
-\toprule
-\textbf{{No.}} & \textbf{{IS number}} & \textbf{{Title}} & \textbf{{Type}} \\
-\midrule
-\endhead
-{std_table}
-\bottomrule
-\end{{longtable}}
-
-{chr(10).join(sections)}
-
-\vspace{{2em}}
-\noindent\textit{{Drafting note: prepared with the BIS Inspector assistant from the procurement inputs and
-the selected Indian Standards. The procuring authority shall verify applicability, current editions,
-certification requirements and commercial terms before publication.}}
-
-\vspace{{3em}}
-\noindent\begin{{tabularx}}{{\textwidth}}{{@{{}}X r@{{}}}}
- & \rule{{5cm}}{{0.4pt}} \\
- & Authorised Signatory \\
- & {e(req.organization)} \\
-\end{{tabularx}}
-
-\end{{document}}
-"""
-
-
-def _fallback_tender(req: TenderGenerateReq, standards: list[dict]) -> dict:
-    names = "\n".join(f"- {x['is_number']} — {x.get('title', '')}" for x in standards)
-    spec = "To be specified by the procuring authority"
-    return {
-        "summary": f"This document sets out the technical specification for {req.title}. "
-                   f"The goods shall conform to the Indian Standards listed below.",
-        "sections": [
-            {"heading": "Scope of Supply", "body": f"Supply of {req.title}" + (f", quantity {req.quantity}" if req.quantity else "")
-             + (f", delivered to {req.delivery_location}" if req.delivery_location else "") + "."},
-            {"heading": "Technical Requirements", "body": req.requirements or spec},
-            {"heading": "Applicable Indian Standards", "body": "The goods shall conform to:\n" + names},
-            {"heading": "Testing Requirements", "body": req.testing or "Type and acceptance tests shall be carried out as per the test methods of the applicable Indian Standards."},
-            {"heading": "Inspection", "body": req.inspection or "Pre-dispatch inspection by the purchaser or its authorised agency."},
-            {"heading": "Certification and Compliance", "body": req.certification or "Valid BIS certification/licence where applicable to the product."},
-            {"heading": "Marking, Packing and Documentation", "body": "Marking and packing as per the applicable Indian Standards. Test reports and certificates shall accompany each lot."},
-            {"heading": "Delivery and Installation", "body": req.delivery_period or spec},
-            {"heading": "Acceptance Criteria", "body": "Acceptance is subject to conformity with this specification and the applicable Indian Standards."},
-            {"heading": "Warranty", "body": req.warranty or spec},
-        ],
-    }
-
-
 @app.post("/tender/generate")
 async def tender_generate(req: TenderGenerateReq, user: Optional[dict] = Depends(current_user_optional)):
     if not req.selected_standards:

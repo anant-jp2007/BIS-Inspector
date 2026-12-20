@@ -1,0 +1,89 @@
+name: bis-inspector
+
+services:
+  web:
+    build:
+      context: ./bis_web
+      args:
+        BIS_API_URL: http://api:8000
+    environment:
+      BIS_API_URL: http://api:8000
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${BIS_BIND_ADDRESS:-127.0.0.1}:${BIS_WEB_PORT:-3000}:3000"
+
+  api:
+    build:
+      context: ./bis_api
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_started
+      memgraph:
+        condition: service_started
+      mongo:
+        condition: service_healthy
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-bis_chunks_hybrid}
+      MEMGRAPH_URI: bolt://memgraph:7687
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DB: ${MONGO_DB:-bis_demo}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the shell or deployment env file}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      XAI_MODEL: ${XAI_MODEL:-grok-3-mini}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      LLM_MODEL: ${LLM_MODEL:-openai/gpt-oss-120b}
+      LATEX_REMOTE: "false"
+    volumes:
+      - tender_generated:/app/generated_tenders
+      - tender_uploads:/app/uploaded_tenders
+      - model_cache:/model-cache
+    # Liveness only. Inspect /api/health for backing services via the web proxy.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2).close()"]
+      interval: 10s
+      timeout: 4s
+      start_period: 30s
+      retries: 5
+
+  # Leave unauthenticated development dependencies on the internal network.
+  # Fresh volumes do not contain the standards corpus or graph.
+  qdrant:
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:latest}
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  memgraph:
+    image: ${MEMGRAPH_IMAGE:-memgraph/memgraph-mage:latest}
+    restart: unless-stopped
+    volumes:
+      - memgraph_data:/var/lib/memgraph
+
+  mongo:
+    image: ${MONGO_IMAGE:-mongo:7}
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+volumes:
+  tender_generated:
+  tender_uploads:
+  model_cache:
+  qdrant_data:
+  memgraph_data:
+  mongo_data:
