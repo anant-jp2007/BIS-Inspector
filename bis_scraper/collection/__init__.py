@@ -1,0 +1,1 @@
+"""BIS catalogue collection variants."""

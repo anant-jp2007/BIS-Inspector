@@ -28,7 +28,7 @@
 
 ## System Architecture
 
-![Tender Inspector Architecture](./architecture.png)
+![Tender Inspector Architecture](./docs/assets/architecture.png)
 
 
 
@@ -251,16 +251,24 @@ Stores the *why* behind standard relationships. Traversed at query time to expan
 
 ```
 Server/
-├── bis_api/                 # FastAPI backend
-│   ├── main.py              # API entrypoint
-│   ├── .env                 # Groq key, DB URLs, LATEX_REMOTE=true
-│   ├── bin/tectonic.exe     # Local LaTeX compiler
-│   └── data/demo_accounts.json
-├── bis_web/                 # Next.js frontend
-├── .venv/                   # Python virtual environment
-├── docker-compose.yml       # Qdrant + Memgraph + Memgraph Lab + MongoDB
-├── dev_start.bat            # One-shot startup script
-└── README.md
+├── bis_api/                 # Active FastAPI application
+├── bis_web/                 # Active Next.js application
+│   ├── src/app/             # App Router page entry points
+│   ├── src/features/        # Dashboard, chat, standards, and tenders
+│   ├── src/components/      # Shared UI, grouped by domain
+│   └── src/lib/             # API client, types, and utilities
+├── legacy_api/              # Historical API versions
+├── compose.deploy.yml       # Containerized application and dependencies
+├── docker-compose.yml       # Development data services
+└── dev_start.bat            # Existing Windows startup
+bis_scraper/
+├── collection/               # Catalogue collection scripts
+├── enrichment/               # Standards-enrichment variants
+├── bis_pipeline/             # Ingestion and embeddings
+├── pdf_parse/                # PDF parsing
+└── certificates/             # Certification data scripts
+docs/assets/                  # Architecture assets
+legacy/web/                   # Earlier Next.js prototype
 ```
 
 ---
