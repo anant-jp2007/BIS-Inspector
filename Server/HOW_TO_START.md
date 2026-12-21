@@ -1,10 +1,10 @@
-# How to start Tender Inspector
+# How to start BIS Inspector
 
 All commands run from `D:\CODE\bis\Server` in **Command Prompt** or **PowerShell**.
 
 ## 0. One-time checks
 - **Docker Desktop** is installed and **running** (whale icon in the tray says "Engine running").
-- The Python venv exists at `Server\.venv` (it already does).
+- Create a Python virtual environment at `Server\.venv` if it does not exist: run `py -3.11 -m venv .venv` from `Server`.
 - Node.js is installed (`node -v`).
 - `bis_api\.env` holds the Groq key (`gsk_...`), the DB URLs and `LATEX_REMOTE=true`.
 
@@ -15,7 +15,7 @@ dev_start.bat
 ```
 This does four things:
 1. `docker compose up -d` starts Qdrant, Memgraph, Memgraph Lab and MongoDB.
-2. It installs the backend extras (pymongo, bcrypt, pyjwt).
+2. It installs the backend dependencies from `bis_api/requirements.txt`.
 3. It opens a window for the **backend** (FastAPI on port 8000).
 4. It opens a window for the **frontend** (Next.js).
 
@@ -33,6 +33,7 @@ docker compose ps
 **Terminal 2: backend**
 ```bat
 cd /d D:\CODE\bis\Server\bis_api
+..\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
 ```
 

@@ -1,0 +1,12 @@
+.env
+.env.*
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+bin/
+tests/
+BACKEND_GUIDE.md
+uploaded_tenders/
+generated_tenders/
+*.log

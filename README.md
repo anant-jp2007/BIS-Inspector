@@ -28,7 +28,7 @@
 
 ## System Architecture
 
-![Tender Inspector Architecture](./architecture.png)
+![Tender Inspector Architecture](./docs/assets/architecture.png)
 
 
 
@@ -212,9 +212,10 @@ Stores the *why* behind standard relationships. Traversed at query time to expan
 | Endpoint | Purpose |
 |---|---|
 | `GET /health` | Service + DB connectivity |
-| `POST /search-only` | Retrieval only — no LLM call (free to test) |
-| `POST /tender` | Single-clause generation |
-| `POST /tender/full` | Full tender document (primary + referred + LLM) |
+| `POST /search` | Find standards by query, with optional filters; no chat LLM call |
+| `POST /recommend` | Recommend standards from a product description |
+| `POST /tender/generate` | Generate a tender draft and LaTeX from selected standards |
+| `POST /tender/{tender_id}/compile` | Compile the draft into a PDF |
 
 ---
 
@@ -251,23 +252,29 @@ Stores the *why* behind standard relationships. Traversed at query time to expan
 
 ```
 Server/
-├── bis_api/                 # FastAPI backend
-│   ├── main.py              # API entrypoint
-│   ├── .env                 # Groq key, DB URLs, LATEX_REMOTE=true
-│   ├── bin/tectonic.exe     # Local LaTeX compiler
-│   └── data/demo_accounts.json
-├── bis_web/                 # Next.js frontend
-├── .venv/                   # Python virtual environment
-├── docker-compose.yml       # Qdrant + Memgraph + Memgraph Lab + MongoDB
-├── dev_start.bat            # One-shot startup script
-└── README.md
+├── bis_api/                 # Active FastAPI application
+├── bis_web/                 # Active Next.js application
+│   ├── src/app/             # App Router page entry points
+│   ├── src/features/        # Dashboard, chat, standards, and tenders
+│   ├── src/components/      # Shared UI, grouped by domain
+│   └── src/lib/             # API client, types, and utilities
+├── compose.deploy.yml       # Containerized application and dependencies
+├── docker-compose.yml       # Development data services
+└── dev_start.bat            # Existing Windows startup
+bis_scraper/
+├── collection/collect_catalogue.py  # Collect the BIS catalogue
+├── enrichment/enrich_catalogue.py  # Enrich catalogue entries
+├── bis_pipeline/             # Ingestion, embeddings, and graph enrichment
+├── pdf_parse/                # Chunk and table extraction
+└── certificates/             # Certification data scripts
+docs/assets/                  # Architecture assets
 ```
 
 ---
 
 ## 8. How to Start
 
-All commands run from **`D:\CODE\bis\Server`** in Command Prompt or PowerShell.
+Start in the repository root. The Windows examples below use Command Prompt.
 
 ### 8.0 One-time checks
 
@@ -279,14 +286,14 @@ All commands run from **`D:\CODE\bis\Server`** in Command Prompt or PowerShell.
 ### 8.1 Quick way — one command
 
 ```bat
-cd /d D:\CODE\bis\Server
+cd Server
 dev_start.bat
 ```
 
 `dev_start.bat` performs four actions:
 
 1. `docker compose up -d` — starts Qdrant, Memgraph, Memgraph Lab, MongoDB.
-2. Installs backend extras (`pymongo`, `bcrypt`, `pyjwt`).
+2. Installs backend dependencies from `bis_api/requirements.txt`.
 3. Opens a window for the **backend** (FastAPI on port **8000**).
 4. Opens a window for the **frontend** (Next.js).
 
@@ -297,21 +304,22 @@ If port 3000 is busy, Next.js auto-picks **3001** — check `frontend.log`.
 
 **Terminal 1 — databases**
 ```bat
-cd /d D:\CODE\bis\Server
+cd Server
 docker compose up -d
 docker compose ps
 ```
 
 **Terminal 2 — backend**
 ```bat
-cd /d D:\CODE\bis\Server\bis_api
+cd Server\bis_api
+..\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
 ```
 
 **Terminal 3 — frontend**
 ```bat
-cd /d D:\CODE\bis\Server\bis_web
-npm install
+cd Server\bis_web
+npm ci
 npm run dev
 ```
 
@@ -326,7 +334,7 @@ npm run dev
 | Memgraph Lab | `http://localhost:3005` | Quick connect → `MATCH (n) RETURN count(n);` |
 | MongoDB (Compass) | `mongodb://localhost:27017` | DB `bis_demo` |
 
-Demo login credentials: `bis_api\data\demo_accounts.json`.
+
 
 ### 8.4 Stopping
 
@@ -340,33 +348,22 @@ Demo login credentials: `bis_api\data\demo_accounts.json`.
 
 Once backend is up, test the retrieval + generation chain directly.
 
-### 9.1 Retrieval only (no LLM cost)
+### 9.1 Search the indexed standards
+
+Load the standards data first; a fresh database has no indexed corpus.
 
 ```powershell
-$body = '{"products":[{"product_name":"Portland cement OPC 43 grade","product_description":"For structural concrete work","quantity":"1000 bags","dept":"CED"}],"include_debug":true}'
-Invoke-RestMethod -Uri http://127.0.0.1:8000/search-only -Method Post -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 10
+$body = '{"query":"Portland cement OPC 43 grade","dept":"CED","limit":5}'
+Invoke-RestMethod -Uri http://127.0.0.1:8000/search -Method Post -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 10
 ```
 
-### 9.2 Full tender (retrieval + LLM + referred standards)
+### 9.2 Draft a tender
+
+Use standards confirmed for your request. The example returns a draft with a `tender_id` and `latex`, not a final PDF.
 
 ```powershell
-$body = '{"products":[{"product_name":"Portland cement OPC 43 grade","product_description":"For structural concrete work","quantity":"1000 bags","dept":"CED"}],"include_debug":true}'
-Invoke-RestMethod -Uri http://127.0.0.1:8000/tender/full -Method Post -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 10
-```
-
-Expected output shape:
-```json
-{
-  "results": [{
-    "product_name": "Portland cement OPC 43 grade",
-    "dept": "CED",
-    "primary_standards": ["IS 8112:2013", "IS 269", "..."],
-    "referred_standards": ["IS 4031", "IS 1489", "..."],
-    "tender_document": "1. SCOPE\n...\n6. REFERRED STANDARDS\n...",
-    "retrieved_chunks": [],
-    "referred_chunks": []
-  }]
-}
+$body = '{"title":"Cement procurement","quantity":"1000 bags","requirements":"OPC 43 grade","selected_standards":["IS 269"]}'
+Invoke-RestMethod -Uri http://127.0.0.1:8000/tender/generate -Method Post -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 10
 ```
 
 ### 9.3 Other CED test inputs

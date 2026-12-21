@@ -2,21 +2,10 @@ version = 1
 revision = 3
 requires-python = ">=3.13"
 
-[manifest]
-members = [
-    "bis",
-    "bis-scraper",
-]
-
-[[package]]
-name = "bis"
-version = "0.1.0"
-source = { editable = "bis" }
-
 [[package]]
 name = "bis-scraper"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "playwright" },
 ]
