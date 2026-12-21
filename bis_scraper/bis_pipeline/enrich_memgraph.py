@@ -1,5 +1,5 @@
 """
-05_enrich_memgraph.py
+enrich_memgraph.py
 
 Enriches EXISTING Standard nodes in Memgraph with the PDF section trees
 extracted from each .chunks.json file:
@@ -12,11 +12,11 @@ extracted from each .chunks.json file:
 Idempotent: safe to re-run. Uses MERGE everywhere.
 
 Usage (from the folder that holds the dept subfolders):
-    python 05_enrich_memgraph.py --root . --dept AYD
-    python 05_enrich_memgraph.py --root . --dept CED
-    python 05_enrich_memgraph.py --root .                    # all depts
-    python 05_enrich_memgraph.py --file path/to/file.chunks.json
-    python 05_enrich_memgraph.py --root . --dept AYD --skip-existing
+    python enrich_memgraph.py --root . --dept AYD
+    python enrich_memgraph.py --root . --dept CED
+    python enrich_memgraph.py --root .                    # all depts
+    python enrich_memgraph.py --file path/to/file.chunks.json
+    python enrich_memgraph.py --root . --dept AYD --skip-existing
 """
 
 from __future__ import annotations

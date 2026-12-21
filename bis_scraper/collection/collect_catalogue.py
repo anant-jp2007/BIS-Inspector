@@ -239,11 +239,11 @@ def scrape_department(dept_query, headless=False):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python scraper_dept.py <department_name> [--headless]")
+        print("Usage: python collect_catalogue.py <department_name> [--headless]")
         print("Examples:")
-        print("  python scraper_dept.py Ayush")
-        print("  python scraper_dept.py Chemical")
-        print("  python scraper_dept.py CED --headless")
+        print("  python collect_catalogue.py Ayush")
+        print("  python collect_catalogue.py Chemical")
+        print("  python collect_catalogue.py CED --headless")
         sys.exit(1)
 
     dept_query = sys.argv[1]

@@ -1,10 +1,13 @@
 """
 PDF → hierarchical JSON chunker for BIS standard documents.
 
+Each detected table is written to its own markdown file inside
+<out_dir>/markdown/, and the JSON only stores the file path.
+
 Usage:
-    python pdf_parser.py
-    python pdf_parser.py --file "pdfs/IS_17924_2022.pdf"
-    python pdf_parser.py --pdf-dir my_pdfs --out-dir my_output
+    python extract_tables.py
+    python extract_tables.py --file "pdfs/IS_17924_2022.pdf"
+    python extract_tables.py --pdf-dir my_pdfs --out-dir my_output
 
 Install:
     uv pip install pymupdf pdfplumber
@@ -24,7 +27,8 @@ from collections import Counter
 
 
 DEFAULT_PDF_DIR = "pdfs"
-DEFAULT_OUT_DIR = "scraperPDF2"
+DEFAULT_OUT_DIR = "scraperPDF3"
+DEFAULT_MD_SUBDIR = "markdown"     # created inside out_dir
 
 
 HEADING_RE = re.compile(
@@ -35,8 +39,6 @@ MIN_TITLE_LEN = 3
 
 
 # ---------------------------------------------------------------- table utils
-# Try these in order. Text-based first because BIS tables often have
-# horizontal rules but no vertical lines between columns.
 TABLE_SETTINGS_LIST = [
     {"vertical_strategy": "text", "horizontal_strategy": "text"},
     {"vertical_strategy": "text", "horizontal_strategy": "lines"},
@@ -52,9 +54,77 @@ TABLE_SETTINGS_LIST = [
     },
 ]
 
+# Rows / cells that look like flowing narrative text (not table content).
+# BIS clause text is dense with these connector / procedural words; real
+# table cells (numbers, roman numerals, short substance names) rarely are.
+STOPWORDS = {
+    "the", "and", "of", "to", "at", "in", "is", "are", "for", "that",
+    "with", "from", "by", "as", "on", "be", "this", "using", "an", "or",
+    "it", "each", "then", "when", "into", "may", "not", "such", "shall",
+    "recorded", "prescribed", "maintaining", "raising", "rate", "min",
+    "chosen", "temperature", "column", "necessary", "possible", "second",
+}
+
+# Matches a table caption anywhere in a row, e.g. "Table 2 Relative Retention..."
+CAPTION_RE = re.compile(r'\bTable\s+(\d+)\b', re.IGNORECASE)
+# Matches a standalone "(Clause 8.2.3)" style line.
+CLAUSE_RE = re.compile(r'^\(?\s*Clause\s+[\d.]+\s*\)?$', re.IGNORECASE)
+
+
+def _row_is_prose(row, min_words=5, stop_ratio=0.28, min_avg_word_len=3.2):
+    """
+    Heuristic: a row extracted by a table-detection strategy that actually
+    reads like a sentence (lots of stopwords, longish average word length,
+    enough words to be a real clause) is body-text noise, not a table row.
+    """
+    joined = " ".join(c for c in row if c).strip()
+    words = re.findall(r"[A-Za-z']+", joined.lower())
+    if len(words) < min_words:
+        return False
+    stop_count = sum(1 for w in words if w in STOPWORDS)
+    ratio = stop_count / len(words)
+    avg_len = sum(len(w) for w in words) / len(words)
+    return ratio >= stop_ratio and avg_len >= min_avg_word_len
+
+
+def _split_into_subtables(rows):
+    """
+    A single pdfplumber "table" extracted with a text-based strategy can
+    actually contain: paragraph noise + one or more distinct real tables
+    (each introduced by a "Table N ..." caption and a "(Clause x.y.z)"
+    line). This recovers the individual real tables:
+      1. Drop rows that look like flowing prose.
+      2. Split the remainder into groups every time a new "Table N" caption
+         is seen (the caption row itself and any "(Clause ...)" row are
+         dropped, since they aren't data rows).
+    Returns a list of row-groups, each a candidate standalone table.
+    """
+    kept = [r for r in rows if not _row_is_prose(r)]
+    if not kept:
+        return []
+
+    groups = []
+    current = []
+    for row in kept:
+        joined = " ".join(c for c in row if c).strip()
+        if CAPTION_RE.search(joined) and len(joined) < 120:
+            if current:
+                groups.append(current)
+            current = []
+            continue  # caption row itself isn't data
+        if CLAUSE_RE.match(joined):
+            continue  # "(Clause 8.2.3)" line isn't data
+        current.append(row)
+    if current:
+        groups.append(current)
+
+    if not groups:
+        groups = [kept]
+
+    return [g for g in groups if len(g) >= 2]
+
 
 def _table_to_markdown(rows):
-    """Convert pdfplumber/pymupdf rows to a markdown table."""
     if not rows:
         return ""
     cleaned = []
@@ -78,45 +148,128 @@ def _table_to_markdown(rows):
     return md.rstrip()
 
 
-def extract_tables(pdf_path):
-    """Try multiple strategies. Fall back to pymupdf's table finder."""
-    tables_by_page = {}
+def _bbox_overlaps(a, b, thresh=0.6):
+    """Rough IoU-ish overlap check to avoid registering the same physical
+    table twice when it's picked up by more than one region/strategy."""
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return False
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = (ax1 - ax0) * (ay1 - ay0)
+    area_b = (bx1 - bx0) * (by1 - by0)
+    if area_a <= 0 or area_b <= 0:
+        return False
+    return inter / min(area_a, area_b) >= thresh
 
+
+def extract_tables(pdf_path, md_dir: Path, pdf_stem: str, out_dir: Path):
+    """
+    Detect tables and write each one to its own markdown file under md_dir.
+    Returns {page_no: [ {bbox, tid, markdown_file, n_rows}, ... ]}.
+
+    markdown_file is a relative path from out_dir (e.g. "markdown/xyz_t0001.md").
+
+    Table search is done per column region (full page, left half, right
+    half) rather than the whole page at once, so a text-based strategy
+    can't merge a paragraph in one column with a table in the other.
+    Extracted rows are then cleaned: prose-like rows are dropped, and a
+    single detected "table" is split back into the several real tables
+    (each introduced by its own "Table N ..." caption) it may actually
+    contain.
+    """
+    md_dir.mkdir(parents=True, exist_ok=True)
+    tables_by_page = {}
+    counter = [0]
+    seen_bboxes_by_page = {}
+
+    def already_seen(page_no, bbox):
+        for prev in seen_bboxes_by_page.get(page_no, []):
+            if _bbox_overlaps(prev, bbox):
+                return True
+        return False
+
+    def register(page_no, bbox, md_content, n_rows):
+        counter[0] += 1
+        tid = f"t{counter[0]:04d}"
+        fname = f"{pdf_stem}_{tid}.md"
+        fpath = md_dir / fname
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(md_content)
+        rel = fpath.relative_to(out_dir).as_posix()
+        tables_by_page.setdefault(page_no, []).append({
+            "bbox": bbox,
+            "tid": tid,
+            "markdown_file": rel,
+            "n_rows": n_rows,
+        })
+        seen_bboxes_by_page.setdefault(page_no, []).append(bbox)
+
+    def process_candidate(page_no, bbox, data):
+        """Clean + split raw extracted rows, then register each real
+        sub-table that survives."""
+        if not data:
+            return 0
+        if already_seen(page_no, bbox):
+            return 0
+        subtables = _split_into_subtables(data)
+        registered = 0
+        for sub in subtables:
+            md = _table_to_markdown(sub)
+            if not md:
+                continue
+            register(page_no, bbox, md, len(sub))
+            registered += 1
+        return registered
+
+    # ---- pdfplumber: search full page, then left/right column crops ----
     try:
         with pdfplumber.open(pdf_path) as pdf:
             for pno, page in enumerate(pdf.pages, start=1):
-                tables_found = []
-                for settings in TABLE_SETTINGS_LIST:
-                    try:
-                        found = page.find_tables(table_settings=settings)
-                    except Exception:
-                        continue
-                    valid = []
-                    for t in found:
+                pw, ph = page.width, page.height
+                mid = pw / 2
+                regions = {
+                    "full": page,
+                    "left": page.crop((0, 0, mid, ph)),
+                    "right": page.crop((mid, 0, pw, ph)),
+                }
+
+                found_any = False
+                for region_name, region_page in regions.items():
+                    for settings in TABLE_SETTINGS_LIST:
                         try:
-                            data = t.extract()
+                            found = region_page.find_tables(table_settings=settings)
                         except Exception:
                             continue
-                        if data and len([r for r in data if any(c for c in r)]) >= 2:
-                            valid.append((t, data))
-                    if valid:
-                        tables_found = valid
+                        valid = []
+                        for t in found:
+                            try:
+                                data = t.extract()
+                            except Exception:
+                                continue
+                            n_rows = len([r for r in data if any(c for c in r)]) if data else 0
+                            if data and n_rows >= 2:
+                                valid.append((t, data, n_rows))
+                        if not valid:
+                            continue
+
                         vs = settings.get("vertical_strategy")
                         hs = settings.get("horizontal_strategy")
-                        print(f"    [page {pno}] {len(valid)} table(s) via {vs}/{hs}")
-                        break
-                for t, data in tables_found:
-                    md = _table_to_markdown(data)
-                    if not md:
-                        continue
-                    tables_by_page.setdefault(pno, []).append({
-                        "bbox": t.bbox,
-                        "markdown": md,
-                        "n_rows": len([r for r in data if any(c for c in r)]),
-                    })
+                        n_registered = 0
+                        for t, data, n_rows in valid:
+                            n_registered += process_candidate(pno, t.bbox, data)
+                        if n_registered:
+                            print(f"    [page {pno}/{region_name}] {n_registered} table(s) via {vs}/{hs}")
+                            found_any = True
+                        break  # first working strategy for this region wins
+                # (deliberately no early break across regions: a page can
+                # have a full-width table AND per-column tables/paragraphs)
     except Exception as e:
         print(f"    pdfplumber error: {e}")
 
+    # ---- Fallback: pymupdf table finder (only if pdfplumber found nothing) ----
     if not tables_by_page:
         try:
             doc = fitz.open(pdf_path)
@@ -130,15 +283,14 @@ def extract_tables(pdf_path):
                         data = t.extract()
                     except Exception:
                         continue
-                    if data and len([r for r in data if any(c for c in r)]) >= 2:
-                        md = _table_to_markdown(data)
-                        if md:
-                            print(f"    [page {pno}] table via pymupdf fallback")
-                            tables_by_page.setdefault(pno, []).append({
-                                "bbox": t.bbox,
-                                "markdown": md,
-                                "n_rows": len([r for r in data if any(c for c in r)]),
-                            })
+                    if not data:
+                        continue
+                    n_rows = len([r for r in data if any(c for c in r)])
+                    if n_rows < 2:
+                        continue
+                    n_registered = process_candidate(pno, tuple(t.bbox), data)
+                    if n_registered:
+                        print(f"    [page {pno}] {n_registered} table(s) via pymupdf fallback")
             doc.close()
         except Exception as e:
             print(f"    pymupdf tables error: {e}")
@@ -236,10 +388,13 @@ def try_parse_heading(block, body_size):
 
 
 # ---------------------------------------------------------------- main
-def build_chunks(pdf_path, debug=False):
+def build_chunks(pdf_path, out_dir: Path, md_dir: Path):
+    pdf_path = Path(pdf_path)
+    pdf_stem = pdf_path.stem
+
     doc = fitz.open(pdf_path)
     body_size = get_body_font_size(doc)
-    tables_by_page = extract_tables(pdf_path)
+    tables_by_page = extract_tables(pdf_path, md_dir, pdf_stem, out_dir)
 
     all_blocks = []
     for page in doc:
@@ -323,7 +478,6 @@ def build_chunks(pdf_path, debug=False):
         block["chunk_id"] = current["id"]
 
     # ---- Attach tables to the nearest preceding block on the same page ----
-    table_counter = [0]
     all_tables = {}
 
     for page_no, tables in tables_by_page.items():
@@ -341,13 +495,12 @@ def build_chunks(pdf_path, debug=False):
                     break
             chunk_id = preceding["chunk_id"] if preceding and "chunk_id" in preceding else root["id"]
 
-            table_counter[0] += 1
-            tid = f"t{table_counter[0]:04d}"
+            tid = t["tid"]
             all_tables[tid] = {
                 "chunk_id": chunk_id,
                 "page": page_no,
-                "markdown": t["markdown"],
-                "n_rows": t.get("n_rows", 0),
+                "markdown_file": t["markdown_file"],
+                "n_rows": t["n_rows"],
             }
             for c in chunks:
                 if c["id"] == chunk_id:
@@ -379,7 +532,7 @@ def build_chunks(pdf_path, debug=False):
 
     result = {
         "standard": {
-            "id": standard_id or Path(pdf_path).stem,
+            "id": standard_id or pdf_stem,
             "title": " ".join(title_parts) if title_parts else "",
             "source_pdf": str(pdf_path),
             "total_pages": len(doc),
@@ -395,10 +548,10 @@ def build_chunks(pdf_path, debug=False):
 
 
 # ---------------------------------------------------------------- driver
-def process_one_pdf(pdf_path: Path, out_dir: Path):
+def process_one_pdf(pdf_path: Path, out_dir: Path, md_dir: Path):
     try:
         print(f"  → {pdf_path.name}")
-        result = build_chunks(pdf_path)
+        result = build_chunks(pdf_path, out_dir, md_dir)
 
         out_file = out_dir / f"{pdf_path.stem}.chunks.json"
         with open(out_file, "w", encoding="utf-8") as f:
@@ -407,6 +560,8 @@ def process_one_pdf(pdf_path: Path, out_dir: Path):
         n_sections = sum(1 for c in result["chunks"] if c["chunk_type"] == "section")
         n_tables = len(result["tables"])
         print(f"      ✓ {n_sections} sections, {n_tables} tables → {out_file.name}")
+        if n_tables:
+            print(f"      ✓ table markdown files in: {md_dir}")
         return True, {"sections": n_sections, "tables": n_tables}
 
     except Exception as e:
@@ -416,7 +571,7 @@ def process_one_pdf(pdf_path: Path, out_dir: Path):
         return False, {"error": str(e)}
 
 
-def process_folder(pdf_dir: Path, out_dir: Path):
+def process_folder(pdf_dir: Path, out_dir: Path, md_dir: Path):
     if not pdf_dir.exists():
         print(f"PDF folder not found: {pdf_dir}")
         print(f"Create it with: mkdir {pdf_dir}")
@@ -428,14 +583,16 @@ def process_folder(pdf_dir: Path, out_dir: Path):
         return
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    md_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Found {len(pdfs)} PDF(s) in '{pdf_dir}/'")
-    print(f"Saving outputs to '{out_dir}/'\n")
+    print(f"JSON outputs:       {out_dir}/")
+    print(f"Markdown tables in: {md_dir}/\n")
 
     ok, failed = 0, 0
     for i, pdf_path in enumerate(pdfs, start=1):
         print(f"[{i}/{len(pdfs)}] {pdf_path.name}")
-        success, _ = process_one_pdf(pdf_path, out_dir)
+        success, _ = process_one_pdf(pdf_path, out_dir, md_dir)
         if success:
             ok += 1
         else:
@@ -455,9 +612,12 @@ if __name__ == "__main__":
     ap.add_argument("--file", default=None, help="Process a single PDF file")
     ap.add_argument("--pdf-dir", default=DEFAULT_PDF_DIR, help=f"PDF folder (default: {DEFAULT_PDF_DIR})")
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help=f"Output folder (default: {DEFAULT_OUT_DIR})")
+    ap.add_argument("--md-subdir", default=DEFAULT_MD_SUBDIR,
+                    help=f"Subfolder under out-dir for table markdown files (default: {DEFAULT_MD_SUBDIR})")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
+    md_dir = out_dir / args.md_subdir
 
     if args.file:
         pdf_path = Path(args.file)
@@ -465,8 +625,9 @@ if __name__ == "__main__":
             print(f"File not found: {pdf_path}")
             raise SystemExit(1)
         out_dir.mkdir(parents=True, exist_ok=True)
+        md_dir.mkdir(parents=True, exist_ok=True)
         print(f"Processing single file: {pdf_path}")
-        success, _ = process_one_pdf(pdf_path, out_dir)
+        success, _ = process_one_pdf(pdf_path, out_dir, md_dir)
         raise SystemExit(0 if success else 1)
     else:
-        process_folder(Path(args.pdf_dir), out_dir)
+        process_folder(Path(args.pdf_dir), out_dir, md_dir)

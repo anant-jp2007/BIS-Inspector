@@ -64,7 +64,7 @@ The dev setup has no authentication, which is fine because the port is only expo
 - Each point is one section or table chunk of a standard PDF. Its payload holds `standard_id`, `dept`, `kind`, `heading_number`, `heading_title`, `hierarchy_path`, `page_numbers` and `text`. Each point has two vectors: `dense` and `sparse`.
 - Current size: about 18,800 points across 567 standards (AYD and CED PDFs).
 - Useful filter in the dashboard: `{"must":[{"key":"standard_id","match":{"value":"IS 18082:2022"}}]}`.
-- The data lives in the Docker volume `server_qdrant_data`. To add more departments later, run `processed_chunks_ministrywise/04_ingest_qdrant.py --dept <DEPT>`. The app picks up new standards on restart; nothing is hard-coded to AYD/CED.
+- The data lives in the Docker volume `server_qdrant_data`. To load additional departments, use the ingestion scripts in [`bis_scraper/bis_pipeline/`](../bis_scraper/bis_pipeline/) and point the API at the populated collection.
 
 ---
 
