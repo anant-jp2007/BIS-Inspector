@@ -259,7 +259,7 @@ Server/
 │   ├── src/components/      # Shared UI, grouped by domain
 │   └── src/lib/             # API client, types, and utilities
 ├── compose.deploy.yml       # Containerized application and dependencies
-├── docker-compose.yml       # Development data services
+├── docker-compose.yml       # Local dev: Qdrant, Memgraph, Memgraph Lab, MongoDB
 └── dev_start.bat            # Existing Windows startup
 bis_scraper/
 ├── collection/collect_catalogue.py  # Collect the BIS catalogue
